@@ -52,7 +52,7 @@ def main():
 
     frames = [env.render()] if args.gif else []
     total = 0.0
-    for _ in range(100):
+    for _ in range(args.steps):
         actions = {a: random_policy(rng) for a in env.agents}
         _, rewards, _, _, _ = env.step(actions)
         total += next(iter(rewards.values()), 0.0)
@@ -60,7 +60,22 @@ def main():
             frames.append(env.render())
  
     print(f"team reward over {args.steps} steps: {total:.1f}")
+    print("\n--- Navigation Metrics ---")
+    for metric, value in env.navigation_summary().items():
+        print(f"{metric}: {value:.2f}")
+    import matplotlib.pyplot as plt
 
+    plt.figure(figsize=(8, 6))
+    plt.imshow(env.navigation_metrics.heatmap, cmap="hot")
+    plt.colorbar(label="Robot occupancy count")
+    plt.title("Robot Movement Heatmap")
+    plt.xlabel("Grid Column")
+    plt.ylabel("Grid Row")
+    plt.tight_layout()
+    plt.savefig("navigation_heatmap.png", dpi=300)
+    plt.close()
+
+    print("Heatmap saved to navigation_heatmap.png")
 
     if args.render == "gif":
         from PIL import Image

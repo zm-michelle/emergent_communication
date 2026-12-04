@@ -10,6 +10,8 @@ from src.environment.render import render_frame
 from src.environment.tasks import ActionType, TaskStatus, TaskType
 from src.environment.terrain import N_TERRAINS
 from src.environment.world import World
+from src.environment.navigation_metrics import NavigationMetrics
+
 
 N_MOVES = len(ACTIONS)
 SPECIAL_ACTIONS = list(ActionType)
@@ -121,7 +123,18 @@ class RescueEnv(ParallelEnv):
                 specials[robot_id] = SPECIAL_ACTIONS[a - N_MOVES]
 
         # validates movement actions and updates robot grid positions
+        positions_before = self.world.robot_positions.copy()
+        
         messages = self.world.update_robot_coords(moves)
+        
+        self.navigation_metrics.update(
+        positions_before,
+        self.world.robot_positions,
+        self.world.tasks,
+        self.view
+)
+        
+        
         # obtains reward for robot actions considering robot location
         team_reward, robot_rewards = self.world.age(specials)
 
@@ -181,7 +194,8 @@ class RescueEnv(ParallelEnv):
         """
         Per-agent and per-episode tracking, cleared every reset.
         """
-
+        
+        self.navigation_metrics = NavigationMetrics(self.size)
         self.agent_stats = {
             agent: {
                 "action_counts": Counter(), # dist of chosen actions   
@@ -219,7 +233,9 @@ class RescueEnv(ParallelEnv):
         for _, task_type, status in self.world.last_events:
             key = "completed" if status is TaskStatus.COMPLETED else "expired"
             self.episode_stats[key][task_type.name] += 1
- 
+            
+    def navigation_summary(self):
+        return self.navigation_metrics.summary()
     def agent_summary(self, agent):
         s = self.agent_stats[agent]
 

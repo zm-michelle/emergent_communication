@@ -1,0 +1,8 @@
+team reward over 200 steps: -30.0
+
+--- Navigation Metrics ---
+approach_rate: 34.94
+task_visits: 3.00
+task_occupancy_rate: 1.77
+unique_cells_visited: 672.00
+Heatmap saved to navigation_heatmap.png
