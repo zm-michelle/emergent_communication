@@ -3,3 +3,5 @@ gymnasium
 numpy
 matplotlib
 pillow
+matplotlib 
+pillow
