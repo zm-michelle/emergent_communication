@@ -38,7 +38,7 @@ class ActionCombo:
         """How many of each action this combo uses, e.g. {LIFT: 2}."""
         return Counter(self.actions)
  
-TASK_COMBOS = {
+LEVEL_1_COMBOS = {
     TaskType.FIRE_SUPPRESSION: [
         ActionCombo((ActionType.EXTINGUISH, ActionType.EXTINGUISH), 2),
         ActionCombo((ActionType.SCAN, ActionType.EXTINGUISH), 3),
@@ -79,23 +79,140 @@ TASK_COMBOS = {
         ActionCombo((ActionType.LIFT,), 1),
     ],
 }
- 
-combo_table = {
-    t: [
-        (tuple(Counter(cb.actions).items()), cb.progress)
-        for cb in sorted(combos, key=lambda cb: (-cb.progress, len(cb.actions)))
-    ]
-    for t, combos in TASK_COMBOS.items()
+
+LEVEL_2_COMBOS = {
+    TaskType.FIRE_SUPPRESSION: [
+        ActionCombo((ActionType.EXTINGUISH, ActionType.EXTINGUISH), 2),
+        ActionCombo((ActionType.SCAN, ActionType.EXTINGUISH), 3),
+        ActionCombo((ActionType.CLEAR, ActionType.EXTINGUISH), 4),
+    ],
+    TaskType.NUCLEAR_WASTE: [
+        ActionCombo((ActionType.LIFT, ActionType.LIFT), 2),
+        ActionCombo((ActionType.CLEAN, ActionType.LIFT), 3),
+        ActionCombo((ActionType.SCAN, ActionType.CLEAN, ActionType.LIFT), 4),
+    ],
+    TaskType.BUILDING_RESCUE: [
+        ActionCombo((ActionType.LIFT, ActionType.LIFT), 2),
+        ActionCombo((ActionType.SCAN, ActionType.LIFT), 3),
+        ActionCombo((ActionType.STABILIZE, ActionType.LIFT, ActionType.LIFT), 5),
+    ],
+    TaskType.AGRICULTURAL_RESTORATION: [
+        ActionCombo((ActionType.PLANT, ActionType.PLANT), 2),
+        ActionCombo((ActionType.PLANT, ActionType.WATER), 3),
+        ActionCombo((ActionType.SCAN, ActionType.PLANT, ActionType.WATER), 5),
+    ],
+    TaskType.PATH_CLEARING: [
+        ActionCombo((ActionType.CLEAR, ActionType.CLEAR), 2),
+        ActionCombo((ActionType.PUSH, ActionType.CLEAR), 3),
+        ActionCombo((ActionType.CUT, ActionType.LIFT), 4),
+        ActionCombo((ActionType.SCAN, ActionType.CUT, ActionType.LIFT), 5),
+    ],
 }
 
-def progress_from_actions(task_type, robot_actions):
+LEVEL_3_COMBOS = {
+    TaskType.FIRE_SUPPRESSION: [],
+    TaskType.NUCLEAR_WASTE: [ActionCombo((ActionType.SCAN, ActionType.CLEAN, ActionType.LIFT), 4)],
+    TaskType.BUILDING_RESCUE: [ActionCombo((ActionType.STABILIZE, ActionType.LIFT, ActionType.LIFT), 5)],
+    TaskType.AGRICULTURAL_RESTORATION: [ActionCombo((ActionType.SCAN, ActionType.PLANT, ActionType.WATER), 5)],
+    TaskType.PATH_CLEARING: [ActionCombo((ActionType.SCAN, ActionType.CUT, ActionType.LIFT), 5)],
+}
+
+LEVEL_4_COMBOS = {
+    TaskType.FIRE_SUPPRESSION: [],
+    TaskType.NUCLEAR_WASTE: [ActionCombo((ActionType.SCAN, ActionType.CLEAN, ActionType.LIFT, ActionType.LIFT), 6)],
+    TaskType.BUILDING_RESCUE: [ActionCombo((ActionType.SCAN, ActionType.STABILIZE, ActionType.LIFT, ActionType.LIFT), 7)],
+    TaskType.AGRICULTURAL_RESTORATION: [ActionCombo((ActionType.SCAN, ActionType.PLANT, ActionType.PLANT, ActionType.WATER), 7)],
+    TaskType.PATH_CLEARING: [ActionCombo((ActionType.SCAN, ActionType.CUT, ActionType.LIFT, ActionType.CLEAR), 7)],
+}
+
+LEVEL_5_COMBOS = {
+    TaskType.FIRE_SUPPRESSION: [],
+    TaskType.NUCLEAR_WASTE: [ActionCombo(
+        (ActionType.SCAN, ActionType.CLEAN, ActionType.CLEAN, ActionType.LIFT, ActionType.LIFT), 8)],
+    TaskType.BUILDING_RESCUE: [ActionCombo(
+        (ActionType.SCAN, ActionType.STABILIZE, ActionType.STABILIZE, ActionType.LIFT, ActionType.LIFT), 9)],
+    TaskType.AGRICULTURAL_RESTORATION: [ActionCombo(
+        (ActionType.SCAN, ActionType.PLANT, ActionType.PLANT, ActionType.WATER, ActionType.WATER), 9)],
+    TaskType.PATH_CLEARING: [ActionCombo(
+        (ActionType.SCAN, ActionType.CUT, ActionType.LIFT, ActionType.CLEAR, ActionType.PUSH), 9)],
+}
+
+LEVEL_COMBOS = {
+    1: LEVEL_1_COMBOS,
+    2: LEVEL_2_COMBOS,
+    3: LEVEL_3_COMBOS,
+    4: LEVEL_4_COMBOS,
+    5: LEVEL_5_COMBOS,
+}
+COALITION_LEVELS = tuple(LEVEL_COMBOS)
+
+REBALANCED_PROGRESS = {
+    (TaskType.NUCLEAR_WASTE, (ActionType.CLEAN, ActionType.LIFT)): 4,
+    (TaskType.NUCLEAR_WASTE, (ActionType.SCAN, ActionType.CLEAN, ActionType.LIFT)): 7,
+    (TaskType.BUILDING_RESCUE, (ActionType.SCAN, ActionType.LIFT)): 4,
+    (TaskType.BUILDING_RESCUE, (ActionType.STABILIZE, ActionType.LIFT, ActionType.LIFT)): 7,
+    (TaskType.AGRICULTURAL_RESTORATION, (ActionType.PLANT, ActionType.WATER)): 4,
+    (TaskType.AGRICULTURAL_RESTORATION, (ActionType.SCAN, ActionType.PLANT, ActionType.WATER)): 7,
+    (TaskType.PATH_CLEARING, (ActionType.SCAN, ActionType.CUT, ActionType.LIFT)): 7,
+    (TaskType.NUCLEAR_WASTE, (ActionType.SCAN, ActionType.CLEAN, ActionType.LIFT, ActionType.LIFT)): 10,
+    (TaskType.BUILDING_RESCUE, (ActionType.SCAN, ActionType.STABILIZE, ActionType.LIFT, ActionType.LIFT)): 10,
+    (TaskType.AGRICULTURAL_RESTORATION, (ActionType.SCAN, ActionType.PLANT, ActionType.PLANT, ActionType.WATER)): 10,
+    (TaskType.PATH_CLEARING, (ActionType.SCAN, ActionType.CUT, ActionType.LIFT, ActionType.CLEAR)): 10,
+    (TaskType.NUCLEAR_WASTE, (ActionType.SCAN, ActionType.CLEAN, ActionType.CLEAN, ActionType.LIFT, ActionType.LIFT)): 13,
+    (TaskType.BUILDING_RESCUE, (ActionType.SCAN, ActionType.STABILIZE, ActionType.STABILIZE, ActionType.LIFT, ActionType.LIFT)): 13,
+    (TaskType.AGRICULTURAL_RESTORATION, (ActionType.SCAN, ActionType.PLANT, ActionType.PLANT, ActionType.WATER, ActionType.WATER)): 13,
+    (TaskType.PATH_CLEARING, (ActionType.SCAN, ActionType.CUT, ActionType.LIFT, ActionType.CLEAR, ActionType.PUSH)): 13,
+}
+
+COMBO_TABLE_NAMES = ("standard", "rebalanced")
+
+USEFUL_ACTIONS = {
+    level: {t: {a for cb_i in combos for a in cb_i.actions} for t, combos in table.items()}
+    for level, table in LEVEL_COMBOS.items()
+}
+
+
+def combos_for(level, combo_table="standard"):
+
+    if level not in LEVEL_COMBOS:
+        raise ValueError(f"level must be one of {COALITION_LEVELS}, got {level}")
+    
+    if combo_table not in COMBO_TABLE_NAMES:
+        raise ValueError(f"combo_table must be one of {COMBO_TABLE_NAMES}, got {combo_table!r}")
+
+    table = {}
+
+    for task_type, combos in LEVEL_COMBOS[level].items():
+
+        scored = []
+
+        for c_i in combos:
+
+            progress = c_i.progress
+
+            if combo_table == "rebalanced":
+                progress = REBALANCED_PROGRESS.get((task_type, c_i.actions), c_i.progress)
+
+            scored.append((tuple(c_i.need.items()), progress, len(c_i.actions)))
+
+        scored.sort(key=lambda s: (-s[1], s[2]))
+        table[task_type] = [(need, progress) for need, progress, _ in scored]
+
+    return table
+
+
+def task_types_for(level):
+    return [t for t in TaskType if LEVEL_COMBOS[level][t]]
+
+
+def progress_from_actions(combos, robot_actions):
 
     by_action = {}
 
-    for rid, a in robot_actions:
+    for robot_id, a_i in robot_actions:
 
-        if a is not None:
-            by_action.setdefault(a, []).append(rid)
+        if a_i is not None:
+            by_action.setdefault(a_i, []).append(robot_id)
 
     # count available robots
     remaining = sum(len(v) for v in by_action.values())
@@ -103,7 +220,9 @@ def progress_from_actions(task_type, robot_actions):
     total = 0
     credit = {}
 
-    for need, progress in combo_table[task_type]:
+    coalitions, progress_by_size = Counter(), Counter()
+
+    for need, progress in combos:
 
         # robots only work on one task at time
         # if all robots have been assigned a task end loop
@@ -122,8 +241,10 @@ def progress_from_actions(task_type, robot_actions):
 
             remaining -= len(members)
             total += progress
+            coalitions[len(members)] += 1
+            progress_by_size[len(members)] += progress
 
-    return total, credit
+    return total, credit, coalitions, progress_by_size
      
 @dataclass
 class Task:
@@ -135,6 +256,10 @@ class Task:
     lifetime: int = 100           
     completion_bonus: float = 10.0
     expire_penalty: float = -5.0
+    level: int = 1
+    combos: list = field(default_factory=list, repr=False)
+    last_coalitions: Counter = field(default_factory=Counter, repr=False)
+    last_progress_by_size: Counter = field(default_factory=Counter, repr=False)
     progress: int = 0
     time_elapsed: int = 0
     tid: int = -1
@@ -143,13 +268,15 @@ class Task:
     contributions: dict = field(default_factory=dict, repr=False)
 
     def contains(self, pos):
-        pr, pc = pos
-        return self.y1 <= pr < self.y1 + self.n and self.x1 <= pc < self.x1 + self.n
+        row, col = pos
+        return self.y1 <= row < self.y1 + self.n and self.x1 <= col < self.x1 + self.n
 
     def age(self, robot_actions):
         self.time_elapsed += 1
 
-        gained, credit = progress_from_actions(self.task_type, robot_actions)
+        gained, credit, self.last_coalitions, self.last_progress_by_size = progress_from_actions(
+            self.combos, robot_actions
+        )
         self.progress += gained
     
         # track cumulative contribution
@@ -169,3 +296,5 @@ class Task:
             return TaskStatus.EXPIRED, float(gained) + self.expire_penalty, credit
         
         return TaskStatus.ACTIVE, float(gained), credit
+    
+    
