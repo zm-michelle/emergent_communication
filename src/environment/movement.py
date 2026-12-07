@@ -15,13 +15,13 @@ class Direction(Enum):
     RIGHT = (0, 1)
     STAY  = (0, 0) 
 
-    def __init__(self, dr, dc):
-        self.dr = dr
-        self.dc = dc
+    def __init__(self, delta_row, delta_col):
+        self.delta_row = delta_row
+        self.delta_row = delta_col
     
     def apply(self, pos):
-        r, c = pos
-        return (r + self.dr, c + self.dc)
+        row, col = pos
+        return (row + self.dr, col + self.dc)
 
 ACTIONS = list(Direction)
  
