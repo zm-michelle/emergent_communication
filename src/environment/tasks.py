@@ -38,6 +38,7 @@ class ActionCombo:
         """How many of each action this combo uses, e.g. {LIFT: 2}."""
         return Counter(self.actions)
  
+# NOTE: All task combos where generated with generative AI
 LEVEL_1_COMBOS = {
     TaskType.FIRE_SUPPRESSION: [
         ActionCombo((ActionType.EXTINGUISH, ActionType.EXTINGUISH), 2),
