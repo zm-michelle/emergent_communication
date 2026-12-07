@@ -5,7 +5,11 @@ from matplotlib.patches import Rectangle, Circle
 from enum import Enum, auto
 from dataclasses import dataclass
 import random
-from src.environment.tasks import Task, TaskStatus, TaskType
+from collections import Counter
+from src.environment.tasks import (
+    COALITION_LEVELS, USEFUL_ACTIONS, Task, TaskStatus, TaskType, combos_for, progress_from_actions,
+    task_types_for,
+)
 from src.environment.terrain import TerrainCodes, generate_terrain
 from src.environment.movement import MovementMessage, Direction, ACTIONS
 
@@ -20,6 +24,19 @@ def box_sums(grid, n):
     # Calculate actual using prefix sum matrix
     return psum_matrix[n:, n:] - psum_matrix[:-n, n:] - psum_matrix[n:, :-n] + psum_matrix[:-n, :-n]
 
+def task_count(n_robots, n_tasks=0):
+
+    return n_tasks if n_tasks > 0 else max(3, n_robots // 5)
+
+
+def completion_pay(task, delay_discount):
+ 
+    if not delay_discount:
+        return task.completion_bonus
+    
+    time_left = max(0.0, 1.0 - task.time_elapsed / task.lifetime)
+    
+    return task.completion_bonus * time_left
 
 class World:
     def __init__(
@@ -35,9 +52,21 @@ class World:
             min_task_size=1,
             max_task_size=5,
             task_lifetime=100,
-            work_required=100
+            work_required=100,
+            min_coalition=1,
+            lower_level_prob=0.0,
+            lowest_level=1,
+            shaping_team_only=False,
+            pay_completion_bonus=False, 
+            delay_discount=False, 
+            combo_table="standard",
+            combo_bonus=0.0, 
 
         ):
+
+        self.combo_table = combo_table
+        self.combo_bonus = combo_bonus
+
         self.terrain_params = dict(
             size=size,
             n_octaves=n_octaves,
@@ -57,8 +86,31 @@ class World:
         self.max_task_size = max_task_size
         self.task_lifetime = task_lifetime
         self.work_required = work_required
-        self.task_types = list(TaskType)
+        self.pay_completion_bonus = pay_completion_bonus
+        self.shaping_team_only = shaping_team_only
  
+        if min_coalition not in COALITION_LEVELS:
+            raise ValueError(f"min_coalition must be one of {COALITION_LEVELS}")
+        
+        if min_task_size ** 2 < min_coalition:
+            raise ValueError(f"min_task_size={min_task_size} can't fit a coalition of {min_coalition} robots")
+        
+        self.min_coalition = min_coalition
+        self.task_types = task_types_for(min_coalition)
+ 
+        if not 0.0 <= lower_level_prob <= 1.0:
+            raise ValueError("lower_level_prob must be between 0 and 1")
+        if not 1 <= lowest_level <= min_coalition:
+            raise ValueError(f"lowest_level must be between 1 and min_coalition ({min_coalition})")
+        if lower_level_prob > 0 and lowest_level == min_coalition:
+            raise ValueError(f"lower_level_prob needs a level below {min_coalition}: lower lowest_level")
+        self.lower_level_prob = lower_level_prob
+        self.lower_levels = list(range(lowest_level, min_coalition)) if lower_level_prob > 0 else []
+        # a majority pct of tasks will be of the level assigned but a smaller pct will be allowed to be smaller
+        self.task_types_by_level = {
+            level: task_types_for(level) for level in [min_coalition] + self.lower_levels
+        }
+        self.combos = {level: combos_for(level, combo_table) for level in self.task_types_by_level}
 
         self._kernels = {} # for caching
 
@@ -66,9 +118,11 @@ class World:
  
  
     def reset(self, map_seed=None):
+
         # needed to ensure unique environment each turn
         if map_seed is None:
             map_seed = int(np.random.SeedSequence().generate_state(1, np.uint64)[0])
+
         self.map_seed = map_seed
   
         self.noise, self.terrain, self.rng = generate_terrain(seed=map_seed, **self.terrain_params)
@@ -90,6 +144,10 @@ class World:
         self.task_map = np.zeros((self.H, self.W), dtype=np.int8)
         self.task_id_map = np.full((self.H, self.W), -1, dtype=np.int32) # -1 none, else task id
         self.last_events = []
+        self.last_useful = {}
+        self.last_work = []
+        self.last_coalitions = Counter()
+        self.last_progress_by_size = Counter()
         self.crowding = np.zeros((self.H, self.W), dtype=np.float64)
 
         self.replenish_tasks()
@@ -116,14 +174,14 @@ class World:
 
         if n not in self._kernels:
 
-            R = self.R # padding
-            i = np.arange(n + 2 * R)
+            pad_with = self.R  
+            cells = np.arange(n + 2 * pad_with)
             # 1D distance to the center of task
-            d = np.maximum(np.maximum(R - i, i - (R + n - 1)), 0)
+            dist_to_task = np.maximum(np.maximum(pad_with - cells, cells - (pad_with + n - 1)), 0)
             # convert distances to gaussian weights
-            g = np.exp(-(d**2) / (2 * self.crowd_sigma**2))
+            gaussian_1d = np.exp(-(dist_to_task**2) / (2 * self.crowd_sigma**2))
 
-            self._kernels[n] = np.outer(g, g)
+            self._kernels[n] = np.outer(gaussian_1d, gaussian_1d)
 
         return self._kernels[n]
     
@@ -198,7 +256,9 @@ class World:
         """
 
         # choose random task type: could use improvedment based on terrain
-        task_type = self.task_types[int(self.rng.integers(len(self.task_types)))]
+        level = self.draw_task_level()
+        types = self.task_types_by_level[level]
+        task_type = types[int(self.rng.integers(len(types)))]
 
         # choose random task size
         n = int(self.rng.integers(self.min_task_size, self.max_task_size + 1))
@@ -210,7 +270,7 @@ class World:
         h = n // 2
         rows, cols = self.H - n + 1, self.W - n + 1 
 
-        legal = (
+        allowed_cells = (
             self.valid_squares[n]
             & (box_sums(self.task_map > 0, n) == 0)
             & (box_sums(self.robot_grid,n) == 0)
@@ -218,28 +278,40 @@ class World:
 
         # score based on crowding grid
         scores = self.score_cells()[h:h + rows, h:h + cols]
-        w = np.where(legal, scores, 0.0).ravel()
+        crowding_grid = np.where(allowed_cells, scores, 0.0).ravel()
  
-        total = w.sum()
+        weight_sum = crowding_grid.sum()
 
-        if total == 0:
+        if weight_sum == 0:
             return None 
 
         # randomly cchose pos
-        idx = self.rng.choice(w.size, p=w / total)
+        chosen = self.rng.choice(crowding_grid.size, p=crowding_grid / weight_sum)
         # convert to coords
-        y, x = divmod(int(idx), cols)
+        top, left = divmod(int(chosen), cols)
         
         return Task(
-            y1=y, 
-            x1=x, 
+            y1=top, 
+            x1=left, 
             n=n, 
             task_type=task_type,
             work_required=self.work_required,
-            lifetime=self.task_lifetime, 
+            lifetime=self.task_lifetime,
+            level=level,
+            combos=self.combos[level][task_type],
             
         )
     
+    def draw_task_level(self):
+
+        if not self.lower_levels:
+            return self.min_coalition
+
+        if self.rng.random() >= self.lower_level_prob:
+            return self.min_coalition
+
+        return self.lower_levels[int(self.rng.integers(len(self.lower_levels)))]
+
     def replenish_tasks(self):
         """
         
@@ -256,9 +328,12 @@ class World:
           update tasks, distribute rewards remove finishe or 
           expired tasks and spawn replacements
         """
-        actions_in = {tid: [] for tid in self.tasks}
+        actions_in = {task_id: [] for task_id in self.tasks}
+        workers_on = {task_id: [] for task_id in self.tasks}
+        self.last_useful = {}
 
         for robot_id, pos in self.robot_positions.items():
+            
             action = robot_actions.get(robot_id)
 
             if action is None  :
@@ -268,28 +343,61 @@ class World:
             task_id = int(self.task_id_map[pos])
 
             if task_id >= 0:
+
                 actions_in[task_id].append((robot_id, action))
+                task = self.tasks[task_id]
+
+                if action in USEFUL_ACTIONS[task.level][task.task_type]:
+                    workers_on[task_id].append(robot_id)
+
+        for task_id, workers in workers_on.items():
+
+            team = self.tasks[task_id].level
+
+            for robot_id in workers:
+                self.last_useful[robot_id] = min(len(workers), team) / team
                  
         running_reward = 0.0
         robot_rewards = {rid: 0.0 for rid in self.robot_positions}
+        self.last_coalitions = Counter()
+        self.last_progress_by_size = Counter()
         self.last_events = [] 
+        self.last_work = [
+            (task.combos, actions_in[task_id]) for task_id, task in self.tasks.items() if actions_in[task_id]
+        ]
 
-        for tid, task in list(self.tasks.items()):
+        for task_id, task in list(self.tasks.items()):
 
-            status, score, credit = task.age(actions_in[tid])
+            status, score, credit = task.age(actions_in[task_id])
             running_reward += score
+            self.last_coalitions.update(task.last_coalitions)
+            self.last_progress_by_size.update(task.last_progress_by_size)
 
-            for rid, c in credit.items():
-                robot_rewards[rid] += c
+            for robot_id, c in credit.items():
+                robot_rewards[robot_id] += c
 
             # to remove expired tasks
             if status != TaskStatus.ACTIVE:
-                self.last_events.append((tid, task.task_type, status))
+                self.last_events.append((task_id, task.task_type, status))
                 self.remove_task(task)
 
         self.replenish_tasks()
 
         return running_reward, robot_rewards
+
+    def difference_pay(self):
+        pay = {robot_id: 0.0 for robot_id in self.robot_positions}
+
+        for combos, actions in self.last_work:
+            total = progress_from_actions(combos, actions)[0]
+            if total == 0:
+                continue
+
+            for i, (robot_id, _) in enumerate(actions):
+                without_robot = actions[:i] + actions[i + 1:]
+                pay[robot_id] += total - progress_from_actions(combos, without_robot)[0]
+
+        return pay
      
    
     def update_robot_coords(self, new_robot_movements):
@@ -333,8 +441,8 @@ class World:
         return messages
     
     def in_bounds(self, pos):
-        r, c = pos
-        return 0 <= r < self.H and 0 <= c < self.W
+        row, col = pos
+        return 0 <= row < self.H and 0 <= col < self.W
  
     def is_blocking(self, pos):
         return bool(self.blocked[pos])
