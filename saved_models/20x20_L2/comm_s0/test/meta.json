@@ -1,0 +1,123 @@
+{
+  "run": "saved_models/plain/grid/20x20_L2/comm_s0",
+  "policy": "comm",
+  "deterministic": false,
+  "seeds": [
+    2519399345
+  ],
+  "steps": 200,
+  "robots": 20,
+  "arrays": {
+    "terrain.npy": {
+      "shape": [
+        1,
+        20,
+        20
+      ],
+      "dtype": "int8"
+    },
+    "robots/positions.npy": {
+      "shape": [
+        201,
+        1,
+        20,
+        2
+      ],
+      "dtype": "int16"
+    },
+    "robots/actions.npy": {
+      "shape": [
+        200,
+        1,
+        20
+      ],
+      "dtype": "int8"
+    },
+    "robots/rewards.npy": {
+      "shape": [
+        200,
+        1,
+        20
+      ],
+      "dtype": "float32"
+    },
+    "robots/team_rewards.npy": {
+      "shape": [
+        200,
+        1
+      ],
+      "dtype": "float32"
+    },
+    "robots/robot_task.npy": {
+      "shape": [
+        201,
+        1,
+        20
+      ],
+      "dtype": "int32"
+    },
+    "network/hidden.npy": {
+      "shape": [
+        200,
+        1,
+        20,
+        64
+      ],
+      "dtype": "float16"
+    },
+    "network/encoded_input.npy": {
+      "shape": [
+        200,
+        1,
+        20,
+        64
+      ],
+      "dtype": "float16"
+    },
+    "network/probabilities.npy": {
+      "shape": [
+        200,
+        1,
+        20,
+        15
+      ],
+      "dtype": "float16"
+    },
+    "comm/messages.npy": {
+      "shape": [
+        201,
+        1,
+        20,
+        64
+      ],
+      "dtype": "float16"
+    },
+    "comm/receivers.npy": {
+      "shape": [
+        201,
+        1,
+        20,
+        20
+      ],
+      "dtype": "bool"
+    }
+  },
+  "summary": {
+    "team_reward": {
+      "mean": 2011.0,
+      "std": 0.0
+    },
+    "tasks_completed": {
+      "mean": 63.0,
+      "std": 0.0
+    },
+    "tasks_expired": {
+      "mean": 1.0,
+      "std": 0.0
+    },
+    "coalition_share": {
+      "mean": 1.0,
+      "std": 0.0
+    }
+  }
+}
