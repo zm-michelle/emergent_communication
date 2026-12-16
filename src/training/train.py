@@ -54,9 +54,22 @@ class CsvLogger:
         with open(self.path, "a", newline="") as f:
             csv.DictWriter(f, fieldnames=self.fields, extrasaction="ignore").writerow(row)
  
- 
+
+def scheduled_find_bonus(cfg, env_steps):
+    """find_bonus at the start until find_until."""
+    trained = env_steps / cfg.total_steps
+
+    return cfg.find_bonus * float(np.clip(1.0 - trained / cfg.find_until, 0.0, 1.0))
+
+
 def train(cfg):
- 
+
+    if cfg.find_bonus > 0 and not 0.0 < cfg.find_until <= 1.0:
+        raise ValueError("find_bonus needs 0 < find_until <= 1")
+
+    if cfg.find_credit not in ("team", "own"):
+        raise ValueError("find_credit must be 'team' or 'own'")
+
     torch.set_num_threads(cfg.torch_threads)
     np.random.seed(cfg.seed)
     torch.manual_seed(cfg.seed)
@@ -71,7 +84,7 @@ def train(cfg):
     stopper = _StopFlag()
  
     if cfg.init_from and not Path(cfg.init_from).exists():
-        raise FileNotFoundError(f"--init-from {cfg.init_from} does not exist; train that run first")
+        raise FileNotFoundError(f"--init-from {cfg.init_from} does not exist")
 
 
     with VecRescueEnv(cfg.env_kwargs(), cfg.num_envs, cfg.num_workers, seed=cfg.seed) as vec:
@@ -83,6 +96,9 @@ def train(cfg):
   
         start_update, env_steps = 0, 0
         resumed = cfg.resume and ckpt_path.exists() and progress_path.exists()
+
+        if resumed:
+            env_steps = json.loads(progress_path.read_text())["env_steps"]
 
         if resumed:
             agent.load(ckpt_path)
@@ -127,7 +143,10 @@ def train(cfg):
                 vec.set_env_attr("reward_mode", "shared")
                 vec.set_env_attr("shaping_weight", 0.0)
                 print(f"aids off at {env_steps} env steps: shared reward, no shaping")
- 
+
+            find_bonus = scheduled_find_bonus(cfg, env_steps)
+            vec.set_env_attr("find_bonus", find_bonus)
+
             buffer.reset()
             #
             # collect experience
@@ -158,6 +177,7 @@ def train(cfg):
                 "tasks_expired": _mean(sum(e["expired"].values()) for e in recent),
                 "coalition_share": _coalition_share(recent),
                 "aids_on": int(train_aids_on),
+                "find_bonus": find_bonus,
                 **stats,
                 "steps_per_sec": steps_per_update / dt,
                 "collect_frac": t_collect / dt,

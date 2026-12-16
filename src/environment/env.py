@@ -6,8 +6,8 @@ from pettingzoo import ParallelEnv
 from collections import Counter
 
 from src.environment.movement import ACTIONS, Direction, MovementMessage
-from src.environment.render import render_frame
-from src.environment.tasks import USEFUL_ACTIONS, ActionType, TaskStatus, TaskType
+from src.environment.render import compose_frame, render_frame
+from src.environment.tasks import ActionType, TaskStatus, TaskType
 from src.environment.terrain import N_TERRAINS
 from src.environment.world import World
 from src.environment.navigation_metrics import NavigationMetrics
@@ -23,12 +23,11 @@ OUTSIDE = -1
 STATE_MODES = ("grid", "vector")
 REWARD_MODES = (
     "difference", # reward is progress each robot's own action added
-    "individual", # progress its coworkers added + completion bonus
+    "task_progress", # progress of the task the robot stands on, whoever did the work
+    "individual", # progress it added + completion bonus
     "shared",  # same reward for all robots: task progress + completion bonus + penalties
     "mixed"# team weight * shared + ( 1 - team_weight) * individual
 )
-MESSAGE_MODES = ("learned", "designed")
-DESIGNED_MESSAGE_SIZE = N_MOVES + N_SPECIAL + N_SPECIAL + 2 + N_SPECIAL
 
 GRID_CHANNELS = 1 + 1 + len(TaskType) + 3
 TASK_FEATURES = 4 + len(TaskType) + 2
@@ -52,6 +51,8 @@ class RescueEnv(ParallelEnv):
             state_mode='grid',
             hidden_dim=128,
             shaping_weight=0.0,
+            find_bonus=0.0, # reward per step for standing on any task
+            find_credit="team", # shared mode: "team" or "own" (only robots on a task get the bonus)
             state_shows_actions=False, # critic's state holds the robot actions
 
             # Note: These are for the actor state
@@ -62,9 +63,7 @@ class RescueEnv(ParallelEnv):
             #BE CAREFUL: if robots know each other in comm a few of the experiment's principles break
             observe_position=False, # know robot's position on map
             message_positions=False, # know where each
-            message_ids=False,  
-            skills=0,# limit the number of special acttions robots can perform
-            # 0 =can perform all actions
+            message_ids=False,
             hide_task_types=False,  # robot can see what kind of task each task is
             **world_kwargs
         ):
@@ -103,26 +102,17 @@ class RescueEnv(ParallelEnv):
         self.cell_px = cell_px
 
         self.message_ids = message_ids
-
-        if not 0 <= skills <= N_SPECIAL:
-            raise ValueError(f"skills must be between 0 and {N_SPECIAL}")
-        
-        self.skills = skills
         self.hide_task_types = hide_task_types
 
-        self.robot_skills = {}
-
-        self.skills = skills
         self.possible_agents = [f"agent_{i}" for i in range(n_agents)]
-        self.agent_ids = {a: i for i, a in enumerate(self.possible_agents)} 
+        self.agent_ids = {a: i for i, a in enumerate(self.possible_agents)}
 
-        # used for curriculum training
-        # 1 only special actions -- 0 robot can choose ANY action
-        self.skill_share = 1.0
         self.hidden_dim = hidden_dim
         self.shaping_weight = shaping_weight
+        self.find_bonus = find_bonus
+        self.find_credit = find_credit
 
-        self.last_actions = {}  
+        self.last_actions = {}
         self.hidden_states = np.zeros((n_agents, hidden_dim), dtype=np.float32)
 
         self.render_mode = render_mode
@@ -137,9 +127,10 @@ class RescueEnv(ParallelEnv):
         self.steps = 0
         self.last_specials = {}
         self._fig = None
+        self.window_title = ""
 
         self.state_shows_actions=state_shows_actions
-            
+        self.collect_navigation_metrics= False
 
         self.reset_stats()
         
@@ -155,10 +146,6 @@ class RescueEnv(ParallelEnv):
 
             if state_shows_actions:
                 size += n_agents * (N_MOVES + N_SPECIAL)
-            
-            if skills:
-                size += n_agents * N_SPECIAL 
-
 
             self.state_space = spaces.Box(0.0, 1.0, (size,), np.float32)
 
@@ -166,8 +153,6 @@ class RescueEnv(ParallelEnv):
     def state(self):
         """
         Centralized critic state: 
-        Agent-Specific Global State (AS) as per
-        MAPPO paper
         """
         if self.state_mode == "grid":
             return self.grid_state()
@@ -245,13 +230,6 @@ class RescueEnv(ParallelEnv):
             for robot_id, action in self.last_actions.items():
                 state[start + robot_id * (N_MOVES + N_SPECIAL) + action] = 1.0
 
-        if self.skills:
-            start = len(state) - 1 - self.n_agents * N_SPECIAL
-            for robot_id, skills in self.robot_skills.items():
-                for action in skills:
-                    state[start + robot_id * N_SPECIAL + SPECIAL_ACTIONS.index(action)] = 1.0
-
-
         state[-1] = min(1.0, self.steps / self.max_steps)
         
         return state
@@ -295,8 +273,7 @@ class RescueEnv(ParallelEnv):
         return spaces.Dict(obs)
 
     def self_info_size(self):
-        return ((self.n_agents if self.observe_id else 0) + (N_SPECIAL if self.skills else 0)
-                + (2 if self.observe_position else 0))
+        return (self.n_agents if self.observe_id else 0) + (2 if self.observe_position else 0)
 
     @functools.lru_cache(maxsize=None)
     def action_space(self, agent):
@@ -310,11 +287,10 @@ class RescueEnv(ParallelEnv):
         # ensure new map is generated per episode
         if seed is not None:
             self._seed_rng = np.random.default_rng(seed)
+
         map_seed = self.next_map_seed()
         
         self.world.reset(map_seed)
-        # for limiting which actions robots can perform
-        self.robot_skills = self.draw_skills(map_seed)
 
         # available agents
         self.agents = self.possible_agents[:]
@@ -330,46 +306,9 @@ class RescueEnv(ParallelEnv):
                 self.action_space(agent).seed(seed + self.agent_ids[agent])
 
         observations = self.observe_all()
-        infos = {a: {} for a in self.agents}
+        infos = {agent: {} for agent in self.agents}
 
         return observations, infos
-    
-    def draw_skills(self, map_seed):
-        """
-        Which special -actions every robot can do for this episode
-        ENsures all skills present throughout map
-        """
-        if not self.skills or not self.skills_apply(map_seed):
-            return {robot_id: set(SPECIAL_ACTIONS) for robot_id in range(self.n_agents)}
-
-        rng = np.random.default_rng([map_seed, 7])
-        needed = sorted({a for level, types in self.world.task_types_by_level.items()
-                         for t in types for a in USEFUL_ACTIONS[level][t]}, key=lambda a: a.value)
-        skills = {robot_id: set() for robot_id in range(self.n_agents)}
-
-        for i, action in enumerate(rng.permutation(len(needed))):
-
-            robot_id = i % self.n_agents
-
-            # not enough robots to cover every skill so skip
-            if len(skills[robot_id]) < self.skills:   
-                skills[robot_id].add(needed[action])
-
-        for robot_id, own in skills.items():
-            others = [a for a in SPECIAL_ACTIONS if a not in own]
-            extra = rng.choice(len(others), size=self.skills - len(own), replace=False)
-            own.update(others[k] for k in extra)
-
-        return skills
-    
-    def skills_apply(self, map_seed):
-        #skill = special actioon you have
-        # are robots limited to their own skill or can they do everything
-        # used for curricular learning
-        if self.skill_share >= 1.0:
-            return True
-        
-        return np.random.default_rng([map_seed, 11]).random() < self.skill_share
     
     def set_hidden_states(self, hidden_states):
         self.hidden_states[:] = hidden_states
@@ -379,6 +318,7 @@ class RescueEnv(ParallelEnv):
         moves, specials = {}, {}
 
         for agent, a in actions.items():
+            
             robot_id = self.agent_ids[agent]
             a = int(a)
 
@@ -389,23 +329,25 @@ class RescueEnv(ParallelEnv):
             # task-related action
             else:
                 moves[robot_id] = Direction.STAY
-                special = SPECIAL_ACTIONS[a - N_MOVES]
-                # in case robot does special action/ skill it doesnt have
-                specials[robot_id] = special if special in self.robot_skills[robot_id] else None
+                specials[robot_id] = SPECIAL_ACTIONS[a - N_MOVES]
 
         # validates movement actions and updates robot grid positions
         positions_before = self.world.robot_positions.copy()
         
         messages = self.world.update_robot_coords(moves)
         
-        self.navigation_metrics.update(
-        positions_before,
-        self.world.robot_positions,
-        self.world.tasks,
-        self.view
-)
-        
-        
+        if self.collect_navigation_metrics:
+            self.navigation_metrics.update(
+            positions_before,
+            self.world.robot_positions,
+            self.world.tasks,
+            self.view
+        )
+
+        # before age(), which removes finished tasks
+        on_task = {robot_id: float(self.world.task_id_map[pos] >= 0)
+                   for robot_id, pos in self.world.robot_positions.items()}
+
         # obtains reward for robot actions considering robot location
         team_reward, robot_rewards = self.world.age(specials)
 
@@ -420,18 +362,29 @@ class RescueEnv(ParallelEnv):
 
         # shaping only changes what the agents train on; episode_stats stay unshaped
         useful = self.world.last_useful
-        shaped_team = team_reward + self.shaping_weight * sum(useful.values())
+        team_find = self.find_bonus * sum(on_task.values()) if self.find_credit == "team" else 0.0
+        shaped_team = team_reward + self.shaping_weight * sum(useful.values()) + team_find
         difference_pay = self.world.difference_pay() if self.reward_mode == "difference" else None
 
         for agent in self.agents:
+
             robot_id = self.agent_ids[agent]
             indiv = robot_rewards.get(robot_id, 0.0)
-            own_shaping = self.shaping_weight * useful.get(robot_id, 0.0)
+            own_shaping = self.shaping_weight * useful.get(robot_id, 0.0) + self.find_bonus * on_task[robot_id]
             shaped_indiv = indiv + own_shaping
+
             if self.reward_mode == "difference":
                 rewards[agent] = difference_pay[robot_id] + own_shaping
+
+            elif self.reward_mode == "task_progress":
+                rewards[agent] = self.world.last_task_pay[robot_id] + own_shaping
+
             else:
                 rewards[agent] = self.combine_reward(shaped_team, shaped_indiv)
+
+                if self.reward_mode == "shared" and self.find_credit == "own":
+                    rewards[agent] += self.find_bonus * on_task[robot_id]
+
             move_msg = messages.get(robot_id)
             a = int(actions.get(agent, ACTION_NAMES.index("STAY")))
  
@@ -496,7 +449,7 @@ class RescueEnv(ParallelEnv):
             "expired": Counter(),
             "coalitions": Counter(),          
             "progress_by_size": Counter(),  
-            "setbacks": 0, # times staged task lost progress
+            "setbacks": 0, # depr5ecated
         }
  
     def record(self, agent, a, move_msg, team, indiv, given):
@@ -546,8 +499,7 @@ class RescueEnv(ParallelEnv):
         tasks = np.pad(self.world.task_map, obs_radius)
 
         if self.hide_task_types:
-            # reveal task exisstence not task id
-            # onlyreveal task id if in task
+            
             task_ids = np.pad(self.world.task_id_map, obs_radius, constant_values=-1)
         
         nearby = self._nearby_robots()
@@ -605,12 +557,6 @@ class RescueEnv(ParallelEnv):
                 if self.observe_id:
                     self_info[robot_id] = 1.0
 
-                if self.skills:
-                    start = self.n_agents if self.observe_id else 0
-
-                    for action in self.robot_skills[robot_id]:
-                        self_info[start + SPECIAL_ACTIONS.index(action)] = 1.0
-
                 if self.observe_position:
                     self_info[-2:] = y / map_scale, x / map_scale
                 
@@ -657,7 +603,7 @@ class RescueEnv(ParallelEnv):
         return actions
 
     def _nearby_robots(self):
-        """Bool (n_agents, n_agents): [i, j] is True if robot j is in robot i's view."""
+        """True if imn message range, set to view size"""
         positions = np.array([self.world.robot_positions[i] for i in range(self.n_agents)])
         distance = np.abs(positions[:, None] - positions[None]).max(axis=-1)
         nearby = distance <= self.neighbor_radius
@@ -667,14 +613,16 @@ class RescueEnv(ParallelEnv):
     
     def render(self):
 
-        frame = self._render_frame()
-
         # show sim on screen
         if self.render_mode == "human":
+            frame = compose_frame(self, self.window_title)
+
             # initialize frame
             if self._fig is None:
                 plt.ion()
-                self._fig, ax = plt.subplots(figsize=(8, 8))
+                height, width = frame.shape[:2]
+                self._fig = plt.figure(figsize=(width / 100, height / 100), dpi=100)
+                ax = self._fig.add_axes((0, 0, 1, 1))
                 ax.axis("off")
                 self._im = ax.imshow(frame)
 
@@ -682,16 +630,12 @@ class RescueEnv(ParallelEnv):
             else:
                 self._im.set_data(frame)
 
-            self._fig.axes[0].set_title(
-                f"step {self.steps}   tasks {len(self.world.tasks)}"
-            )
-
             # control update speed
             plt.pause(1 / self.metadata["render_fps"])
 
             return None
-        
-        return frame
+
+        return self._render_frame()
   
     def _render_frame(self):
         return render_frame(self.world, self.last_specials, self.cell_px)

@@ -210,10 +210,10 @@ def progress_from_actions(combos, robot_actions):
 
     by_action = {}
 
-    for robot_id, a_i in robot_actions:
+    for robot_id, action in robot_actions:
 
-        if a_i is not None:
-            by_action.setdefault(a_i, []).append(robot_id)
+        if action is not None:
+            by_action.setdefault(action, []).append(robot_id)
 
     # count available robots
     remaining = sum(len(v) for v in by_action.values())
@@ -225,16 +225,16 @@ def progress_from_actions(combos, robot_actions):
 
     for need, progress in combos:
 
-        # robots only work on one task at time
-        # if all robots have been assigned a task end loop
+        #  each robot joins at most one coalition. Stop once none are left
         if remaining == 0:
             break
-
-        times = min(len(by_action.get(a, ())) // k for a, k in need)
+        
+        # how many coalitions of this combo the free robots can fill
+        times = min(len(by_action.get(action, ())) // robots_needed for action, robots_needed in need)
 
         for _ in range(times):
-            # determine how many coalitions can be formed
-            members = [by_action[a].pop() for a, k in need for _ in range(k)]
+            # take the robots for one coalition
+            members = [by_action[action].pop() for action, robots_needed in need for _ in range(robots_needed)]
             share = progress / len(members)
 
             for robot_id in members:
@@ -263,14 +263,9 @@ class Task:
     last_progress_by_size: Counter = field(default_factory=Counter, repr=False)
     progress: int = 0
     time_elapsed: int = 0
-    tid: int = -1
     window: tuple = field(default=None, repr=False)
     bump: np.ndarray = field(default=None, repr=False)
     contributions: dict = field(default_factory=dict, repr=False)
-
-    def contains(self, pos):
-        row, col = pos
-        return self.y1 <= row < self.y1 + self.n and self.x1 <= col < self.x1 + self.n
 
     def age(self, robot_actions):
         self.time_elapsed += 1

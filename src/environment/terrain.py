@@ -22,11 +22,7 @@ class TerrainCodes(Enum):
     @property
     def blocking(self):
         return self.value.blocking
- 
-    @property
-    def walkable(self):
-        return not self.value.blocking
- 
+
 
 BLOCKING_CODES = [t.code for t in TerrainCodes if t.blocking]
 N_TERRAINS = len(TerrainCodes)
