@@ -99,6 +99,7 @@ class MAPPO(LearningAgent):
         }
 
         if self.cfg.policy == "comm":
+            # no grad already included in zctor
             old_policy_outputs["hidden"] = self.rnn_state.cpu().numpy().reshape(num_envs, n_agents, -1)
         
         return actions.cpu().numpy().reshape(num_envs, n_agents), old_policy_outputs
