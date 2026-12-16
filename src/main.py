@@ -13,6 +13,7 @@ from src.agents.mappo import load_actor
 import torch
 from torch.distributions import Categorical
 from src.environment.tasks import TaskStatus
+from src.environment.world import task_count
 from src.environment.render import compose_frame
 import matplotlib.pyplot as plt
 
@@ -257,6 +258,12 @@ def save_test_folder(out_dir, cfg, seeds, traces, episodes, random_episodes, det
 def test(args):
 
     cfg, run_dir, checkpoint = load_run(args.checkpoint)
+
+    if args.agents:
+        # keep the number of tasks the model trained with
+        cfg.n_tasks = cfg.n_tasks or task_count(cfg.n_agents)
+        cfg.n_agents = args.agents
+
     torch.manual_seed(cfg.seed)
 
     render_mode = {"none": None, "human": "human", "mp4": "rgb_array"}[args.render]
@@ -300,7 +307,7 @@ def test(args):
             print(f"{name}: tasks_completed {summary['tasks_completed']['mean']:.2f} ± {summary['tasks_completed']['std']:.2f}  "
                   f"tasks_expired {summary['tasks_expired']['mean']:.2f}  reward {summary['team_reward']['mean']:.1f}")
 
-    test_dir = run_dir / "test"
+    test_dir = run_dir / (f"test_{cfg.n_agents}robots" if args.agents else "test")
     save_test_folder(test_dir, cfg, seeds, traces, trained, random_episodes,
                      args.deterministic)
     print(f"saved {test_dir}/: {len(seeds)} episodes x {cfg.max_steps} steps, {cfg.n_agents} robots")
@@ -317,7 +324,7 @@ def test(args):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--size", type=int, default=40)
-    p.add_argument("--agents", type=int, default=15)
+    p.add_argument("--agents", type=int, default=None, help="random demo: 15 if not set; with --checkpoint: play with this many robots")
     p.add_argument("--steps", type=int, default=200)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--view", type=int, default=7, help="use odd number")
@@ -344,6 +351,8 @@ def main():
         test(args)
         return
 
+    n_agents = args.agents or 15
+
     render_mode = {"none": None, "human": "human", "mp4": "rgb_array"}[args.render]
 
     env = RescueEnv(
@@ -352,7 +361,7 @@ def main():
         max_steps=args.steps,
         render_mode=render_mode,
         cell_px=VIDEO_CELL_PX,
-        n_agents=args.agents,
+        n_agents=n_agents,
         seed=args.seed,
         reward_mode="shared",
         team_weight=args.team_weight,
@@ -361,7 +370,7 @@ def main():
         max_task_size=args.max_task_size,
         crowd_sigma=args.crowd_sigma,
     )
-    demo_title = f"random robots / {args.size}x{args.agents}"
+    demo_title = f"random robots / {args.size}x{n_agents}"
     env.window_title = demo_title
     env.collect_navigation_metrics = True
     rng = np.random.default_rng(args.seed)
