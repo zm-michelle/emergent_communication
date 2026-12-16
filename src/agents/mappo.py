@@ -45,8 +45,8 @@ class MAPPO(LearningAgent):
         
         self.actor_opt = torch.optim.Adam(self.actor.parameters(), lr=cfg.lr, eps=1e-5)
         self.critic_opt = torch.optim.Adam(self.critic.parameters(), lr=cfg.lr, eps=1e-5)
-        self.value_norm = ValueNorm() if cfg.value_norm else None # Implemented as PopArt in code it was adapted from
-        self.scale_state = state_space.dtype == np.uint8 # necessary for compatibility prev version 
+        self.value_norm = ValueNorm() if cfg.value_norm else None # we did not use PopoArt implementation
+        self.scale_state = state_space.dtype == np.uint8 # necessary for compatibility  
         self.rnn_state = None
         
 
@@ -60,10 +60,7 @@ class MAPPO(LearningAgent):
 
     @torch.no_grad()
     def _values(self, state):
-        """
-        Helper fun: Normalization on critic outputs 
-        - Refer to PopArt in van Hasselt et al. (2016)  
-        """
+        # Helper fun: Denormalization on critic outputs 
         return self.denormalize(self.critic(self.state_tensor(state)).cpu().numpy())
 
     def act(self, observations: dict):
@@ -93,9 +90,7 @@ class MAPPO(LearningAgent):
 
         h_before = self.rnn_state.cpu().numpy().reshape(num_envs, n_agents, -1)
 
-        gumbel = None
-        
-        actions, log_probs, self.rnn_state, _ = self.actor.act(flat, self.rnn_state, gumbel=gumbel)
+        actions, log_probs, self.rnn_state, _ = self.actor.act(flat, self.rnn_state)
 
         old_policy_outputs = {
             "log_probs": log_probs.cpu().numpy().reshape(num_envs, n_agents),
@@ -104,10 +99,7 @@ class MAPPO(LearningAgent):
         }
 
         if self.cfg.policy == "comm":
-            # Stored as data adding it to graph wastes memory
-            with torch.no_grad():
-                sent = self.actor.message(self.rnn_state)
-                old_policy_outputs["hidden"] = sent.cpu().numpy().reshape(num_envs, n_agents, -1)
+            old_policy_outputs["hidden"] = self.rnn_state.cpu().numpy().reshape(num_envs, n_agents, -1)
         
         return actions.cpu().numpy().reshape(num_envs, n_agents), old_policy_outputs
     
@@ -124,7 +116,7 @@ class MAPPO(LearningAgent):
        
         cfg = self.cfg
         timesteps, num_envs, n_agents = buffer.steps, buffer.num_envs, buffer.n_agents
-        values = buffer.extras["values"]
+        values = buffer.old_policy_outputs["values"]
 
         next_values = np.zeros_like(values)
         next_values[:-1] = values[1:]
@@ -189,12 +181,12 @@ class MAPPO(LearningAgent):
                 log_probs, entropy, hidden = self.actor.evaluate_sequence(
                     {k: to_device(v[buf_index]) for k, v in buffer.obs.items()},
                     to_device(buffer.actions[buf_index]),
-                    to_device(buffer.extras["rnn_state"][mb[:, 0], mb[:, 1], mb[:, 2]] ),
+                    to_device(buffer.old_policy_outputs["rnn_state"][mb[:, 0], mb[:, 1], mb[:, 2]] ),
                     to_device(resets[t_i, env_i]),
                     return_hidden=True
                 )
 
-                old = to_device(buffer.extras["log_probs"][buf_index])
+                old = to_device(buffer.old_policy_outputs["log_probs"][buf_index])
                 adv = to_device(advantages[buf_index])
 
                 ratio = torch.exp(log_probs - old)

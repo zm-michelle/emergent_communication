@@ -110,12 +110,12 @@ def play_episode(env, seed, actor=None, deterministic=False, frames=None, trace=
             batch = {k: np.stack([obs[agent][k] for agent in agents]) for k in obs[agents[0]]}
 
             with torch.no_grad():
-                logits, h, encoded_input = actor.step(batch, h)
+                logits, h, encoded_input = actor(batch, h)
                 dist = Categorical(logits=logits)
                 chosen = (dist.probs.argmax(-1) if deterministic else dist.sample()).numpy()
             
                 if actor.policy == "comm":
-                    env.set_hidden_states(actor.message(h).numpy())
+                    env.set_hidden_states(h.numpy())
 
             if trace is not None:
                 trace["hidden"].append(h.numpy().astype(np.float32))
@@ -335,7 +335,7 @@ def main():
     p.add_argument("--episodes", type=int, default=1)
     p.add_argument("--deterministic", action="store_true", help="always take the most likely action")
     p.add_argument("--random-baseline", action="store_true", help="Play random baseline model [OLD VERSION]")
-    p.add_argument("--include_heatmap", action="store_false", help="Include nav heatmap")
+    p.add_argument("--include_heatmap", action="store_true", help="Include nav heatmap")
  
 
     args = p.parse_args()
@@ -363,6 +363,7 @@ def main():
     )
     demo_title = f"random robots / {args.size}x{args.agents}"
     env.window_title = demo_title
+    env.collect_navigation_metrics = True
     rng = np.random.default_rng(args.seed)
     env.reset(seed=args.seed)
 

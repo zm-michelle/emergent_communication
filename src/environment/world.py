@@ -1,6 +1,4 @@
 import numpy as np
-import matplotlib.pyplot as plt
-from matplotlib.colors import ListedColormap
 from matplotlib.patches import Rectangle, Circle
 from enum import Enum, auto
 from dataclasses import dataclass
@@ -29,15 +27,6 @@ def task_count(n_robots, n_tasks=0):
     return n_tasks if n_tasks > 0 else max(3, n_robots // 5)
 
 
-def completion_pay(task, delay_discount):
- 
-    if not delay_discount:
-        return task.completion_bonus
-    
-    time_left = max(0.0, 1.0 - task.time_elapsed / task.lifetime)
-    
-    return task.completion_bonus * time_left
-
 class World:
     def __init__(
             self,
@@ -46,6 +35,7 @@ class World:
             base_cells=4,
             amp_amplication_rate=1.1,
             n_robots=8,
+            n_tasks=0,
             map_seed=None,
             crowd_sigma=5.0,
             crowd_strength=4.0,  
@@ -56,16 +46,10 @@ class World:
             min_coalition=1,
             lower_level_prob=0.0,
             lowest_level=1,
-            shaping_team_only=False,
-            pay_completion_bonus=False, 
-            delay_discount=False, 
             combo_table="standard",
-            combo_bonus=0.0, 
-
         ):
 
         self.combo_table = combo_table
-        self.combo_bonus = combo_bonus
 
         self.terrain_params = dict(
             size=size,
@@ -75,8 +59,8 @@ class World:
         )
      
         self.n_robots = n_robots
-        # try to hold ~ n_robots/5 tasks at the time
-        self.target_n_tasks = max(3, n_robots // 5) 
+        # n_tasks 0 = hold ~ n_robots/5 tasks at a time
+        self.target_n_tasks = task_count(n_robots, n_tasks)
   
         self.crowd_sigma = crowd_sigma
         self.crowd_strength = crowd_strength
@@ -86,8 +70,6 @@ class World:
         self.max_task_size = max_task_size
         self.task_lifetime = task_lifetime
         self.work_required = work_required
-        self.pay_completion_bonus = pay_completion_bonus
-        self.shaping_team_only = shaping_team_only
  
         if min_coalition not in COALITION_LEVELS:
             raise ValueError(f"min_coalition must be one of {COALITION_LEVELS}")
@@ -146,6 +128,7 @@ class World:
         self.last_events = []
         self.last_useful = {}
         self.last_work = []
+        self.last_task_pay = {}
         self.last_coalitions = Counter()
         self.last_progress_by_size = Counter()
         self.crowding = np.zeros((self.H, self.W), dtype=np.float64)
@@ -176,7 +159,7 @@ class World:
 
             pad_with = self.R  
             cells = np.arange(n + 2 * pad_with)
-            # 1D distance to the center of task
+            # 1D distance to the edge of task
             dist_to_task = np.maximum(np.maximum(pad_with - cells, cells - (pad_with + n - 1)), 0)
             # convert distances to gaussian weights
             gaussian_1d = np.exp(-(dist_to_task**2) / (2 * self.crowd_sigma**2))
@@ -252,7 +235,8 @@ class World:
     def spawn_task(self):
         """ 
         Sample free gaussian cells
-        Based on the terrain choose a valid tasks randomly
+        TBD: [Based on the terrain] 
+        choose a valid tasks randomly
         """
 
         # choose random task type: could use improvedment based on terrain
@@ -337,7 +321,7 @@ class World:
             action = robot_actions.get(robot_id)
 
             if action is None  :
-                continue   # idle
+                continue   
 
             # in which task id loc the robot is
             task_id = int(self.task_id_map[pos])
@@ -358,18 +342,36 @@ class World:
                 self.last_useful[robot_id] = min(len(workers), team) / team
                  
         running_reward = 0.0
-        robot_rewards = {rid: 0.0 for rid in self.robot_positions}
+        robot_rewards = {robot_id: 0.0 for robot_id in self.robot_positions}
         self.last_coalitions = Counter()
         self.last_progress_by_size = Counter()
         self.last_events = [] 
+        
         self.last_work = [
             (task.combos, actions_in[task_id]) for task_id, task in self.tasks.items() if actions_in[task_id]
         ]
 
+        standing_on = {task_id: [] for task_id in self.tasks}
+
+        for robot_id, pos in self.robot_positions.items():
+
+            task_id = int(self.task_id_map[pos])
+
+            if task_id >= 0:
+                standing_on[task_id].append(robot_id)
+
+        self.last_task_pay = {robot_id: 0.0 for robot_id in self.robot_positions}
+
         for task_id, task in list(self.tasks.items()):
 
+            progress_before = task.progress
             status, score, credit = task.age(actions_in[task_id])
             running_reward += score
+
+            # Since coalitions can change and we dont keep a reward counter per robot
+            for robot_id in standing_on[task_id]:
+                self.last_task_pay[robot_id] += task.progress - progress_before
+
             self.last_coalitions.update(task.last_coalitions)
             self.last_progress_by_size.update(task.last_progress_by_size)
 
@@ -494,35 +496,3 @@ def make_octaved_noise(size, rng, n_octaves, base_cells, amp_amplication_rate=0.
     noised_grid /= amp_counter
     normalized_grid = (noised_grid - noised_grid.min()) / (noised_grid.max() - noised_grid.min() + 1e-9)
     return normalized_grid
- 
-def draw_map(terrain, rng):
-    size = terrain.shape[0]
-
-    fig, ax = plt.subplots(figsize=(10, 10))
-  
-    terrain_colors = {
-       0:  "#a8d67c",  # grass
-        1: "#24552c", # trees
-        2: "#a8d67c",# "#d6c5a4",   # residential
-       3:  "#a65b4b" # house
-    }
-    cmap = ListedColormap(list(terrain_colors.values()))
-    ax.imshow(
-        terrain,
-        cmap=cmap,
-        vmin=0,
-        vmax=4,
-        origin="lower",
-        interpolation="nearest"
-    )
- 
-    ax.set_xlim(0, size)
-    ax.set_ylim(0, size)
-    ax.set_aspect("equal")
-    ax.set_title("Procedurally Generated Environment")
-
-    plt.show()
-
- 
-if __name__ == "__main__":
-    pass

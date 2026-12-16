@@ -17,11 +17,11 @@ class Direction(Enum):
 
     def __init__(self, delta_row, delta_col):
         self.delta_row = delta_row
-        self.delta_row = delta_col
-    
+        self.delta_col = delta_col
+
     def apply(self, pos):
         row, col = pos
-        return (row + self.dr, col + self.dc)
+        return (row + self.delta_row, col + self.delta_col)
 
 ACTIONS = list(Direction)
  
